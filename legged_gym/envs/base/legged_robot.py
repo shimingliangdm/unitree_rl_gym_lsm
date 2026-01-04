@@ -18,6 +18,8 @@ from legged_gym.utils.isaacgym_utils import get_euler_xyz as get_euler_xyz_in_te
 from legged_gym.utils.helpers import class_to_dict
 from .legged_robot_config import LeggedRobotCfg
 
+import random
+
 class LeggedRobot(BaseTask):
     def __init__(self, cfg: LeggedRobotCfg, sim_params, physics_engine, sim_device, headless):
         """ Parses the provided config file,
@@ -40,11 +42,15 @@ class LeggedRobot(BaseTask):
         self._parse_cfg(self.cfg)
         super().__init__(self.cfg, sim_params, physics_engine, sim_device, headless)
 
+        self.num_obstacles = 2
+        #self.create_obstacles(cfg)
+
         if not self.headless:
             self.set_camera(self.cfg.viewer.pos, self.cfg.viewer.lookat)
         self._init_buffers()
         self._prepare_reward_function()
         self.init_done = True
+        self.step_count = 0
 
     def step(self, actions):
         """ Apply actions, simulate, call self.post_physics_step()
@@ -52,11 +58,12 @@ class LeggedRobot(BaseTask):
         Args:
             actions (torch.Tensor): Tensor of shape (num_envs, num_actions_per_env)
         """
-
+        print("lllllllllllllllll")
         clip_actions = self.cfg.normalization.clip_actions
         self.actions = torch.clip(actions, -clip_actions, clip_actions).to(self.device)
         # step physics and render each frame
         self.render()
+        print("show self.cfg.control.decimation:",self.cfg.control.decimation)
         for _ in range(self.cfg.control.decimation):
             self.torques = self._compute_torques(self.actions).view(self.torques.shape)
             self.gym.set_dof_actuation_force_tensor(self.sim, gymtorch.unwrap_tensor(self.torques))
@@ -69,8 +76,17 @@ class LeggedRobot(BaseTask):
             
             if self.device == 'cpu':
                 self.gym.fetch_results(self.sim, True)
+            
+            #import ipdb; ipdb.set_trace()
             self.gym.refresh_dof_state_tensor(self.sim)
+
+        #import ipdb; ipdb.set_trace()
+
+
         self.post_physics_step()
+        
+        self.step_count += 1
+
 
         # return clipped obs, clipped states (None), rewards, dones and infos
         clip_obs = self.cfg.normalization.clip_observations
@@ -84,6 +100,7 @@ class LeggedRobot(BaseTask):
             calls self._post_physics_step_callback() for common computations 
             calls self._draw_debug_vis() if needed
         """
+        
         self.gym.refresh_actor_root_state_tensor(self.sim)
         self.gym.refresh_net_contact_force_tensor(self.sim)
 
@@ -104,13 +121,15 @@ class LeggedRobot(BaseTask):
         self.check_termination()
         self.compute_reward()
         env_ids = self.reset_buf.nonzero(as_tuple=False).flatten()
+        print("--------------")
+        print(env_ids.shape)
         self.reset_idx(env_ids)
         
         if self.cfg.domain_rand.push_robots:
             self._push_robots()
 
         self.compute_observations() # in some cases a simulation step might be required to refresh some obs (for example body positions)
-
+        # import ipdb; ipdb.set_trace()
         self.last_actions[:] = self.actions[:]
         self.last_dof_vel[:] = self.dof_vel[:]
         self.last_root_vel[:] = self.root_states[:, 7:13]
@@ -133,12 +152,17 @@ class LeggedRobot(BaseTask):
         Args:
             env_ids (list[int]): List of environment ids which must be reset
         """
+        #import ipdb; ipdb.set_trace()
         if len(env_ids) == 0:
             return
         
         # reset robot states
+        #import ipdb; ipdb.set_trace()
         self._reset_dofs(env_ids)
+        #import ipdb; ipdb.set_trace()
         self._reset_root_states(env_ids)
+        # _reset_root_states
+        # import ipdb; ipdb.set_trace()
 
         self._resample_commands(env_ids)
 
@@ -159,6 +183,8 @@ class LeggedRobot(BaseTask):
         # send timeout info to the algorithm
         if self.cfg.env.send_timeouts:
             self.extras["time_outs"] = self.time_out_buf
+
+        # import ipdb; ipdb.set_trace()
     
     def compute_reward(self):
         """ Compute rewards
@@ -202,6 +228,7 @@ class LeggedRobot(BaseTask):
         self.sim = self.gym.create_sim(self.sim_device_id, self.graphics_device_id, self.physics_engine, self.sim_params)
         self._create_ground_plane()
         self._create_envs()
+        #self.create_env()
 
     def set_camera(self, position, lookat):
         """ Set camera position and direction
@@ -340,10 +367,53 @@ class LeggedRobot(BaseTask):
         self.dof_pos[env_ids] = self.default_dof_pos * torch_rand_float(0.5, 1.5, (len(env_ids), self.num_dof), device=self.device)
         self.dof_vel[env_ids] = 0.
 
+        test_robot_actor_indices = []
+        for env_idx in range(self.num_envs):
+            robot_idx = env_idx * self.actors_per_env  # First actor in each env is the robot
+            test_robot_actor_indices.append(robot_idx)
+        robot_obstacles_env_ids_int32 = torch.arange(self.num_envs*(self.num_obstacles + 1)).to(dtype=torch.int32, device=self.device)
+        robot_env_ids_int32 = robot_obstacles_env_ids_int32[test_robot_actor_indices]
         env_ids_int32 = env_ids.to(dtype=torch.int32)
+        #import ipdb; ipdb.set_trace()
+        #self.gym.set_dof_state_tensor(self.sim, gymtorch.unwrap_tensor(self.dof_state))
+        print(self.dof_state.shape)
+        print(self.actors_per_env)
+        print(robot_env_ids_int32)
         self.gym.set_dof_state_tensor_indexed(self.sim,
                                               gymtorch.unwrap_tensor(self.dof_state),
-                                              gymtorch.unwrap_tensor(env_ids_int32), len(env_ids_int32))
+                                              gymtorch.unwrap_tensor(robot_env_ids_int32), len(robot_env_ids_int32))
+    
+    
+    def _get_reset_obstacles_root_states(self):
+        terrain_length = self.cfg.terrain.terrain_length
+        terrain_width = self.cfg.terrain.terrain_width
+        x_range = (1.0, terrain_length - 1.0)  # Avoid boundaries
+        y_range = (1.0, terrain_width - 1.0)
+        
+        obstacles_reset_root_states = torch.zeros(self.num_envs*self.num_obstacles, 13, dtype=torch.float, device=self.device)
+        # Create obstacles in each environment
+        for env_idx, env in enumerate(self.envs):
+            
+            for obs_idx in range(self.num_obstacles):
+                # Randomly generate obstacle positions
+                x = random.uniform(*x_range)
+                y = random.uniform(*y_range)
+                
+                z = 0.5  # Obstacle bottom height
+
+                obstacle_root_state = torch.zeros(13, dtype=torch.float, device=self.device)
+                obstacle_root_state[0] = x + self.env_origins[env_idx, 0]
+                obstacle_root_state[1] = y + self.env_origins[env_idx, 1]
+                obstacle_root_state[2] = z + self.env_origins[env_idx, 2]
+                obstacle_root_state[6] = 1
+                
+                # Create obstacle pose
+                obstacles_reset_root_states[env_idx*self.num_obstacles + obs_idx] = obstacle_root_state
+
+        
+        return obstacles_reset_root_states
+    
+    
     def _reset_root_states(self, env_ids):
         """ Resets ROOT states position and velocities of selected environmments
             Sets base position based on the curriculum
@@ -351,21 +421,63 @@ class LeggedRobot(BaseTask):
         Args:
             env_ids (List[int]): Environemnt ids
         """
+        # import ipdb; ipdb.set_trace()
+        obstacles_root_states = self._get_reset_obstacles_root_states()
+
+        #import ipdb; ipdb.set_trace()
+        robot_actor_idx_per_env = env_ids * (self.num_obstacles + 1)
+        obstacle_actors_idx_per_env = torch.zeros(self.num_envs*self.num_obstacles, dtype=torch.int32, device=self.device)
+        for env_idx, env in enumerate(self.envs):
+            for obs_idx in range(self.num_obstacles):
+                obs_nb = env_idx*(self.num_obstacles + 1) + obs_idx + 1
+                self.all_root_states[obs_nb] = obstacles_root_states[env_idx*self.num_obstacles + obs_idx]
+                obstacle_actors_idx_per_env[env_idx*self.num_obstacles + obs_idx] = obs_nb
+
         # base position
         if self.custom_origins:
+
+            #self.all_root_states[robot_actor_idx_per_env] = self.base_init_state
+            #self.all_root_states[robot_actor_idx_per_env, :3] += self.env_origins[env_ids]
+            #self.all_root_states[robot_actor_idx_per_env, :2] += torch_rand_float(-1., 1., (len(env_ids), 2), device=self.device)
+
             self.root_states[env_ids] = self.base_init_state
             self.root_states[env_ids, :3] += self.env_origins[env_ids]
             self.root_states[env_ids, :2] += torch_rand_float(-1., 1., (len(env_ids), 2), device=self.device) # xy position within 1m of the center
         else:
+            #self.all_root_states[robot_actor_idx_per_env] = self.base_init_state
+            #self.all_root_states[robot_actor_idx_per_env, :3] += self.env_origins[env_ids]
+
             self.root_states[env_ids] = self.base_init_state
             self.root_states[env_ids, :3] += self.env_origins[env_ids]
         # base velocities
+        #self.all_root_states[robot_actor_idx_per_env, 7:13] = torch_rand_float(-0.5, 0.5, (len(env_ids), 6), device=self.device)
         self.root_states[env_ids, 7:13] = torch_rand_float(-0.5, 0.5, (len(env_ids), 6), device=self.device) # [7:10]: lin vel, [10:13]: ang vel
+        '''
         env_ids_int32 = env_ids.to(dtype=torch.int32)
         self.gym.set_actor_root_state_tensor_indexed(self.sim,
                                                      gymtorch.unwrap_tensor(self.root_states),
                                                      gymtorch.unwrap_tensor(env_ids_int32), len(env_ids_int32))
+        '''
 
+         # Update all_root_states with robot states
+        for i, env_id in enumerate(env_ids):
+            robot_idx = env_id * self.actors_per_env
+            self.all_root_states[robot_idx] = self.root_states[env_id]
+            
+            # Update obstacle states
+            #for obs_idx in range(self.num_obstacles):
+            #    obstacle_idx = robot_idx + obs_idx + 1
+            #    obstacle_state_idx = env_id * self.num_obstacles + obs_idx
+            #    self.all_root_states[obstacle_idx] = obstacles_root_states[obstacle_state_idx]
+
+
+        robot_obstacles_env_ids_int32 = torch.arange(self.num_envs*(self.num_obstacles + 1)).to(dtype=torch.int32, device=self.device)
+        # import ipdb; ipdb.set_trace()
+        env_ids_int32 = env_ids.to(dtype=torch.int32)
+        self.gym.set_actor_root_state_tensor_indexed(self.sim,
+                                                     gymtorch.unwrap_tensor(self.all_root_states),
+                                                     gymtorch.unwrap_tensor(robot_obstacles_env_ids_int32), len(robot_obstacles_env_ids_int32))
+        # import ipdb; ipdb.set_trace()
     def _push_robots(self):
         """ Random pushes the robots. Emulates an impulse by setting a randomized base velocity. 
         """
@@ -376,10 +488,14 @@ class LeggedRobot(BaseTask):
         max_vel = self.cfg.domain_rand.max_push_vel_xy
         self.root_states[:, 7:9] = torch_rand_float(-max_vel, max_vel, (self.num_envs, 2), device=self.device) # lin vel x/y
         
+        for i, env_id in enumerate(env_ids):
+            robot_idx = env_id * self.actors_per_env
+            self.all_root_states[robot_idx] = self.root_states[env_id]
+        robot_obstacles_env_ids_int32 = torch.arange(self.num_envs*(self.num_obstacles + 1)).to(dtype=torch.int32, device=self.device)
         env_ids_int32 = push_env_ids.to(dtype=torch.int32)
         self.gym.set_actor_root_state_tensor_indexed(self.sim,
-                                                    gymtorch.unwrap_tensor(self.root_states),
-                                                    gymtorch.unwrap_tensor(env_ids_int32), len(env_ids_int32))
+                                                    gymtorch.unwrap_tensor(self.all_root_states),
+                                                    gymtorch.unwrap_tensor(robot_obstacles_env_ids_int32), len(robot_obstacles_env_ids_int32))
 
    
     
@@ -418,6 +534,76 @@ class LeggedRobot(BaseTask):
         noise_vec[12+2*self.num_actions:12+3*self.num_actions] = 0. # previous actions
 
         return noise_vec
+    
+    def create_obstacles(self, cfg: LeggedRobotCfg):
+        #asset_root = "assets"
+        #asset_file = "urdf/ball.urdf"
+        #asset = self.gym.load_asset(self.sim, asset_root, asset_file, gymapi.AssetOptions())
+
+
+
+        """Create random obstacles in the environment using URDF files"""
+        self.num_obstacles = self.cfg.env.num_obstacles
+        self.actors_per_env = 1 + self.num_obstacles  # 1 robot + num_obstacles
+        print(f"Creating {self.num_obstacles} obstacles")
+        
+
+        # Create Obstacle Asset Options
+        asset_options = gymapi.AssetOptions()
+        asset_options.fix_base_link = True  # Fixed obstacles
+        asset_options.disable_gravity = False
+        
+        # Create a simple box obstacle asset
+        obstacle_asset = self.gym.create_box(self.sim, 0.2, 0.2, 1.0, asset_options)
+        
+        # Define the obstacle placement range
+        terrain_length = self.cfg.terrain.terrain_length
+        terrain_width = self.cfg.terrain.terrain_width
+        x_range = (1.0, terrain_length - 1.0)  # Avoid boundaries
+        y_range = (1.0, terrain_width - 1.0)
+        
+        self.obstacle_handles = []
+        
+        # Create obstacles in each environment
+        for env_idx, env in enumerate(self.envs):
+            env_obstacle_handles = []
+            
+            for obs_idx in range(self.num_obstacles):
+                # Randomly generate obstacle positions
+                x = random.uniform(*x_range)
+                y = random.uniform(*y_range)
+                
+                z = 0.5  # Obstacle bottom height
+                
+                # Create obstacle pose
+                obstacle_pose = gymapi.Transform()
+                obstacle_pose.p = gymapi.Vec3(x + self.env_origins[env_idx, 0], 
+                                            y + self.env_origins[env_idx, 1], 
+                                            z + self.env_origins[env_idx, 2])
+                obstacle_pose.r = gymapi.Quat(0, 0, 0, 1)
+                
+                # Create obstacle actors in the environment
+                #obstacle_handle = self.gym.create_actor(env, asset, obstacle_pose, None, env_idx, 0)
+                obstacle_handle = self.gym.create_actor(
+                    env, 
+                    obstacle_asset, 
+                    obstacle_pose, 
+                    f"obstacle_{obs_idx}", 
+                    env_idx, 
+                    env_idx,  # collision group
+                    1   # filter
+                )
+                
+                # Set the obstacle color to distinguish
+                color = gymapi.Vec3(0.8, 0.4, 0.1)  # orange
+                self.gym.set_rigid_body_color(
+                    env, obstacle_handle, 0, gymapi.MESH_VISUAL, color
+                )
+                
+                env_obstacle_handles.append(obstacle_handle)
+                
+            self.obstacle_handles.append(env_obstacle_handles)
+        print(f"Successfully created {self.num_obstacles} obstacles in each of {self.num_envs} environments")
 
     #----------------------------------------
     def _init_buffers(self):
@@ -432,7 +618,28 @@ class LeggedRobot(BaseTask):
         self.gym.refresh_net_contact_force_tensor(self.sim)
 
         # create some wrapper tensors for different slices
-        self.root_states = gymtorch.wrap_tensor(actor_root_state)
+        #self.root_states = gymtorch.wrap_tensor(actor_root_state)
+        self.all_root_states = gymtorch.wrap_tensor(actor_root_state)
+        # Calculate total actors per environment
+        self.actors_per_env = 1 + self.num_obstacles  # 1 robot + num_obstacles
+        
+        # Create mapping for robot indices in the global actor array
+        self.robot_actor_indices = []
+        for env_idx in range(self.num_envs):
+            robot_idx = env_idx * self.actors_per_env  # First actor in each env is the robot
+            self.robot_actor_indices.append(robot_idx)
+
+        # Extract only robot states for easy access (but keep all_root_states for gym calls)
+        self.robot_states = self.all_root_states[self.robot_actor_indices]
+
+        # For compatibility with existing code, keep self.root_states pointing to robot states
+        self.root_states = self.robot_states
+
+
+        
+
+
+
         self.dof_state = gymtorch.wrap_tensor(dof_state_tensor)
         self.dof_pos = self.dof_state.view(self.num_envs, self.num_dof, 2)[..., 0]
         self.dof_vel = self.dof_state.view(self.num_envs, self.num_dof, 2)[..., 1]
@@ -482,6 +689,8 @@ class LeggedRobot(BaseTask):
                     print(f"PD gain of joint {name} were not defined, setting them to zero")
         self.default_dof_pos = self.default_dof_pos.unsqueeze(0)
 
+        # import ipdb; ipdb.set_trace()
+
     def _prepare_reward_function(self):
         """ Prepares a list of reward functions, whcih will be called to compute the total reward.
             Looks for self._reward_<REWARD_NAME>, where <REWARD_NAME> are names of all non zero reward scales in the cfg.
@@ -506,6 +715,8 @@ class LeggedRobot(BaseTask):
         # reward episode sums
         self.episode_sums = {name: torch.zeros(self.num_envs, dtype=torch.float, device=self.device, requires_grad=False)
                              for name in self.reward_scales.keys()}
+        
+        # import ipdb; ipdb.set_trace()
 
     def _create_ground_plane(self):
         """ Adds a ground plane to the simulation, sets friction and restitution based on the cfg.
@@ -574,6 +785,10 @@ class LeggedRobot(BaseTask):
         env_upper = gymapi.Vec3(0., 0., 0.)
         self.actor_handles = []
         self.envs = []
+
+        self.num_obstacles = self.cfg.env.num_obstacles
+        self.actors_per_env = 1 + self.num_obstacles  # 1 robot + num_obstacles
+        self.obstacle_handles = []
         for i in range(self.num_envs):
             # create env instance
             env_handle = self.gym.create_env(self.sim, env_lower, env_upper, int(np.sqrt(self.num_envs)))
@@ -591,6 +806,67 @@ class LeggedRobot(BaseTask):
             self.gym.set_actor_rigid_body_properties(env_handle, actor_handle, body_props, recomputeInertia=True)
             self.envs.append(env_handle)
             self.actor_handles.append(actor_handle)
+
+
+            """Create random obstacles in the environment using URDF files"""
+            
+            print(f"Creating {self.num_obstacles} obstacles")
+            
+
+            # Create Obstacle Asset Options
+            obstacle_asset_options = gymapi.AssetOptions()
+            obstacle_asset_options.fix_base_link = True  # Fixed obstacles
+            obstacle_asset_options.disable_gravity = False
+            
+            # Create a simple box obstacle asset
+            obstacle_asset = self.gym.create_box(self.sim, 0.2, 0.2, 1.0, obstacle_asset_options)
+            
+            # Define the obstacle placement range
+            terrain_length = self.cfg.terrain.terrain_length
+            terrain_width = self.cfg.terrain.terrain_width
+            x_range = (1.0, terrain_length - 1.0)  # Avoid boundaries
+            y_range = (1.0, terrain_width - 1.0)
+            
+            
+            
+            env_obstacle_handles = []
+            # Create obstacles in each environment
+            for obs_idx in range(self.num_obstacles):
+                # Randomly generate obstacle positions
+                x = random.uniform(*x_range)
+                y = random.uniform(*y_range)
+                    
+                z = 0.5  # Obstacle bottom height
+                    
+                # Create obstacle pose
+                obstacle_pose = gymapi.Transform()
+                obstacle_pose.p = gymapi.Vec3(x + self.env_origins[i, 0]+ 10.0, 
+                                            y + self.env_origins[i, 1] + 10.0, 
+                                            z + self.env_origins[i, 2])
+                obstacle_pose.r = gymapi.Quat(0, 0, 0, 1)
+                    
+                # Create obstacle actors in the environment
+                #obstacle_handle = self.gym.create_actor(env, asset, obstacle_pose, None, env_idx, 0)
+                obstacle_handle = self.gym.create_actor(
+                    env_handle, 
+                    obstacle_asset, 
+                    obstacle_pose, 
+                    f"obstacle_{obs_idx}", 
+                    i, 
+                    i,  # collision group
+                    1   # filter
+                )
+                    
+                # Set the obstacle color to distinguish
+                color = gymapi.Vec3(0.8, 0.4, 0.1)  # orange
+                self.gym.set_rigid_body_color(
+                    env_handle, obstacle_handle, 0, gymapi.MESH_VISUAL, color
+                )
+                    
+                env_obstacle_handles.append(obstacle_handle)
+                self.actor_handles.append(obstacle_handle)
+                    
+            self.obstacle_handles.append(env_obstacle_handles)
 
         self.feet_indices = torch.zeros(len(feet_names), dtype=torch.long, device=self.device, requires_grad=False)
         for i in range(len(feet_names)):

@@ -34,10 +34,26 @@ class G1Robot(LeggedRobot):
     def _init_foot(self):
         self.feet_num = len(self.feet_indices)
         
+        '''
         rigid_body_state = self.gym.acquire_rigid_body_state_tensor(self.sim)
         self.rigid_body_states = gymtorch.wrap_tensor(rigid_body_state)
         self.rigid_body_states_view = self.rigid_body_states.view(self.num_envs, -1, 13)
         self.feet_state = self.rigid_body_states_view[:, self.feet_indices, :]
+        self.feet_pos = self.feet_state[:, :, :3]
+        self.feet_vel = self.feet_state[:, :, 7:10]
+        '''
+
+        rigid_body_state = self.gym.acquire_rigid_body_state_tensor(self.sim)
+        self.robot_obstacles_rigid_body_state = gymtorch.wrap_tensor(rigid_body_state)
+        print("------------------------")
+        print(self.robot_obstacles_rigid_body_state.shape)
+        reshape_robot_obstacles_rigid_body_states = self.robot_obstacles_rigid_body_state.view(self.num_envs, -1, 13)
+        print(reshape_robot_obstacles_rigid_body_states.shape)
+        robot_rigid_body_nb = reshape_robot_obstacles_rigid_body_states.shape[1] - self.num_obstacles
+        self.robot_rigid_body_state = reshape_robot_obstacles_rigid_body_states[:, :robot_rigid_body_nb, :13]
+        print(self.robot_rigid_body_state.shape)
+        self.feet_state = self.robot_rigid_body_state[:, self.feet_indices, :]
+        print(self.feet_state.shape)
         self.feet_pos = self.feet_state[:, :, :3]
         self.feet_vel = self.feet_state[:, :, 7:10]
         
@@ -46,9 +62,12 @@ class G1Robot(LeggedRobot):
         self._init_foot()
 
     def update_feet_state(self):
+        #import ipdb; ipdb.set_trace()
         self.gym.refresh_rigid_body_state_tensor(self.sim)
-        
-        self.feet_state = self.rigid_body_states_view[:, self.feet_indices, :]
+        #import ipdb; ipdb.set_trace()
+
+        #self.feet_state = self.rigid_body_states_view[:, self.feet_indices, :]
+        self.feet_state = self.robot_rigid_body_state[:, self.feet_indices, :]
         self.feet_pos = self.feet_state[:, :, :3]
         self.feet_vel = self.feet_state[:, :, 7:10]
         

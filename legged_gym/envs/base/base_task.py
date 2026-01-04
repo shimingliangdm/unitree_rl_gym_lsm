@@ -18,6 +18,7 @@ class BaseTask():
         self.headless = headless
 
         # env device is GPU only if sim is on GPU and use_gpu_pipeline=True, otherwise returned tensors are copied to CPU by physX.
+        #import ipdb; ipdb.set_trace()
         if sim_device_type=='cuda' and sim_params.use_gpu_pipeline:
             self.device = self.sim_device
         else:
@@ -101,10 +102,13 @@ class BaseTask():
                 elif evt.action == "toggle_viewer_sync" and evt.value > 0:
                     self.enable_viewer_sync = not self.enable_viewer_sync
 
+            #import ipdb; ipdb.set_trace()
             # fetch results
             if self.device != 'cpu':
+                #import ipdb; ipdb.set_trace()
                 self.gym.fetch_results(self.sim, True)
 
+            #import ipdb; ipdb.set_trace()
             # step graphics
             if self.enable_viewer_sync:
                 self.gym.step_graphics(self.sim)
@@ -113,3 +117,4 @@ class BaseTask():
                     self.gym.sync_frame_time(self.sim)
             else:
                 self.gym.poll_viewer_events(self.viewer)
+            #import ipdb; ipdb.set_trace()
